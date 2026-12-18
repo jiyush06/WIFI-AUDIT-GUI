@@ -33,7 +33,7 @@ Standard WPA2-PSK security relies entirely on the strength of the passphrase —
 - A wireless adapter that supports **monitor mode** and **packet injection** (most laptop built-ins don't — common picks: Alfa AWUS036ACH/NH, or Atheros AR9271-based adapters)
 - A wordlist, e.g. Kali's bundled `rockyou.txt`:
   ```bash
-  sudo gunzip /usr/share/wordlists/rockyou.txt.gz
+  sudo gunzip /usr/share/wordlists/rockyou.txt.gz or your own custom password list that contains the password to crack the password
   ```
 
 ## Usage
