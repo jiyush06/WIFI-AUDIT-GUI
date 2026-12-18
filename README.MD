@@ -39,7 +39,7 @@ Standard WPA2-PSK security relies entirely on the strength of the passphrase —
 ## Usage
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/jiyush06/WIFI-AUDIT-/tree/main
 cd <your-repo>
 sudo python3 wifi_audit_gui.py
 ```
