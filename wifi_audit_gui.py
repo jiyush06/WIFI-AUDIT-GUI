@@ -10,8 +10,11 @@ workflow (only against networks/devices you own or are authorized to test):
   Tab 3: Deauth           -> aireplay-ng --deauth
   Tab 4: Inspect (Wireshark) -> open the .cap, filter on eapol
   Tab 5: Crack            -> aircrack-ng <cap> -w <wordlist>
+  Tab 6: 8-Digit Brute Force -> hcxpcapngtool (.cap -> .hc22000), hashcat -a 3 -m 22000 mask attack
+                                 (for routers with an all-numeric default password, e.g. many
+                                 TP-Link defaults, where a wordlist like rockyou.txt won't help)
 
-Requirements (install separately): aircrack-ng, wireshark, python3-tk, hashcat (optional).
+Requirements (install separately): aircrack-ng, wireshark, python3-tk, hashcat, hcxtools.
 Run with: sudo python3 wifi_audit_gui.py
 """
 
@@ -95,6 +98,7 @@ class WifiAuditGUI(tk.Tk):
         self.deauth_tab = DeauthTab(nb, self)
         self.wireshark_tab = WiresharkTab(nb, self)
         self.crack_tab = CrackTab(nb, self)
+        self.bruteforce_tab = BruteForce8DigitTab(nb, self)
         self.hash_tab = HashCrackTab(nb, self)
 
         nb.add(self.monitor_tab, text="1. Monitor Mode")
@@ -102,6 +106,7 @@ class WifiAuditGUI(tk.Tk):
         nb.add(self.deauth_tab, text="3. Deauth")
         nb.add(self.wireshark_tab, text="4. Inspect (Wireshark)")
         nb.add(self.crack_tab, text="5. Crack Handshake")
+        nb.add(self.bruteforce_tab, text="6. 8-Digit Brute Force")
         nb.add(self.hash_tab, text="General Hash Cracking")
 
     def _build_banner(self):
@@ -357,6 +362,122 @@ class CrackTab(BaseToolTab):
         if bssid:
             cmd += ["-b", bssid]
         self.run_cmd(cmd)
+
+
+class BruteForce8DigitTab(BaseToolTab):
+    """
+    Mask attack for routers with an all-numeric default password (common on
+    TP-Link and similar ISP-issued routers that ship with an 8-digit PIN-style
+    default). Tries every combination of N digits instead of relying on a
+    wordlist, since the default won't be in rockyou.txt.
+
+    Path:
+      1. Convert the .cap to hashcat's .hc22000 format (hcxpcapngtool)
+      2. Run hashcat -a 3 -m 22000 <hc22000> ?d?d?d?d?d?d?d?d   (8 digits)
+      3. (Fallback) aircrack-ng + crunch, CPU-only and much slower
+    """
+
+    def __init__(self, parent, app):
+        super().__init__(parent, app)
+
+        info = tk.Label(
+            self.form,
+            text="For routers that ship with an all-numeric default password (e.g. many TP-Link "
+                 "routers use an 8-digit default). A mask attack tries every combination directly — "
+                 "no wordlist needed — which covers this case even though rockyou.txt wouldn't.",
+            wraplength=700, justify="left",
+        )
+        info.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 10))
+
+        ttk.Label(self.form, text="Capture file (.cap):").grid(row=1, column=0, sticky="w")
+        self.capfile_full = tk.StringVar()
+        ttk.Entry(self.form, textvariable=self.capfile_full, width=45).grid(row=1, column=1, sticky="w")
+        ttk.Button(self.form, text="Browse", command=self.browse_cap).grid(row=1, column=2)
+        ttk.Button(self.form, text="Use capture prefix", command=self.fill_from_prefix).grid(row=1, column=3, padx=4)
+
+        ttk.Label(self.form, text="Converted hashcat file (.hc22000):").grid(row=2, column=0, sticky="w")
+        self.hc22000file = tk.StringVar()
+        ttk.Entry(self.form, textvariable=self.hc22000file, width=45).grid(row=2, column=1, sticky="w")
+        ttk.Button(self.form, text="Browse", command=self.browse_hc).grid(row=2, column=2)
+        ttk.Button(self.form, text="Auto-name from .cap", command=self.autoname_hc).grid(row=2, column=3, padx=4)
+
+        ttk.Label(self.form, text="Number of digits:").grid(row=3, column=0, sticky="w")
+        self.digits = tk.StringVar(value="8")
+        ttk.Combobox(self.form, textvariable=self.digits, values=["6", "7", "8", "9", "10"],
+                     state="readonly", width=10).grid(row=3, column=1, sticky="w")
+
+        ttk.Button(self.form, text="Step 1: Convert .cap -> .hc22000 (hcxpcapngtool)",
+                   command=self.convert).grid(row=4, column=0, columnspan=2, pady=(10, 2), sticky="w")
+        ttk.Button(self.form, text="Step 2: Run mask attack (hashcat -a 3)",
+                   command=self.on_run).grid(row=5, column=0, columnspan=2, pady=2, sticky="w")
+        ttk.Button(self.form, text="Benchmark this hash mode first (optional)",
+                   command=self.benchmark).grid(row=6, column=0, columnspan=2, pady=2, sticky="w")
+        ttk.Button(self.form, text="Show cracked result",
+                   command=self.show_results).grid(row=7, column=0, columnspan=2, pady=2, sticky="w")
+
+        note = tk.Label(
+            self.form,
+            text="10^8 (8 digits) = 100,000,000 combinations — minutes on a decent GPU, much longer on "
+                 "CPU-only hashcat. Run the benchmark first to see your hash rate and estimate time. "
+                 "This still only works if the router genuinely uses a numeric-only default; if it mixes "
+                 "in letters, switch to a mask like ?d?d?d?d?l?l?l?l or go back to the wordlist/rules tab.",
+            wraplength=700, justify="left", fg="#444",
+        )
+        note.grid(row=8, column=0, columnspan=4, sticky="w", pady=(8, 0))
+
+    def fill_from_prefix(self):
+        prefix = self.app.capfile.get().strip()
+        if prefix:
+            self.capfile_full.set(f"{prefix}-01.cap")
+
+    def autoname_hc(self):
+        cap = self.capfile_full.get().strip()
+        if cap:
+            base = cap[:-4] if cap.lower().endswith(".cap") else cap
+            self.hc22000file.set(f"{base}.hc22000")
+
+    def browse_cap(self):
+        f = filedialog.askopenfilename(filetypes=[("Capture files", "*.cap"), ("All files", "*.*")])
+        if f:
+            self.capfile_full.set(f)
+
+    def browse_hc(self):
+        f = filedialog.askopenfilename(filetypes=[("Hashcat files", "*.hc22000"), ("All files", "*.*")])
+        if f:
+            self.hc22000file.set(f)
+
+    def convert(self):
+        cap = self.capfile_full.get().strip()
+        hc = self.hc22000file.get().strip()
+        if not cap:
+            messagebox.showerror("Missing info", "Choose a .cap file first.")
+            return
+        if not hc:
+            self.autoname_hc()
+            hc = self.hc22000file.get().strip()
+        self.run_cmd(["hcxpcapngtool", "-o", hc, cap])
+
+    def _mask(self):
+        n = int(self.digits.get())
+        return "?d" * n
+
+    def benchmark(self):
+        self.run_cmd(["hashcat", "-m", "22000", "-a", "3", "-b"])
+
+    def on_run(self):
+        hc = self.hc22000file.get().strip()
+        if not hc:
+            messagebox.showerror("Missing info", "Convert the .cap first (Step 1), or browse to an existing .hc22000 file.")
+            return
+        mask = self._mask()
+        self.run_cmd(["hashcat", "-m", "22000", "-a", "3", hc, mask])
+
+    def show_results(self):
+        hc = self.hc22000file.get().strip()
+        if not hc:
+            messagebox.showerror("Missing info", "Specify the .hc22000 file first.")
+            return
+        self.run_cmd(["hashcat", "-m", "22000", hc, "--show"])
 
 
 class HashCrackTab(BaseToolTab):
